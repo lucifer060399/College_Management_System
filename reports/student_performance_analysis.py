@@ -1,13 +1,13 @@
 
 import pandas as pd
 import matplotlib.pyplot as plt
-from pathlib import Path
 
+from pathlib import Path
 from database.db_connection import get_connection
 
 
 # ==========================================================
-# PROJECT PATHS
+# 1. PROJECT CONFIGURATION
 # ==========================================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -17,93 +17,97 @@ EXPORT_DIR.mkdir(exist_ok=True)
 
 
 # ==========================================================
-# 1. LOAD DATA FROM SQLITE DATABASE
+# 2. DATABASE CONNECTION AND DATA LOADING
 # ==========================================================
 
-def load_student_data():
+def load_data():
 
     connection = get_connection()
 
-    students_query = """
-        SELECT
-            s.student_id,
-            s.name AS student_name,
-            s.age,
-            s.email,
-            c.course_name
-        FROM students s
-        JOIN courses c
-            ON s.course_id = c.course_id
-        ORDER BY s.student_id
-    """
-
-    marks_query = """
-        SELECT
-            s.student_id,
-            s.name AS student_name,
-            c.course_name,
-            sub.subject_name,
-            e.exam_name,
-            m.marks_obtained,
-            e.max_marks,
-            ROUND(
-                (m.marks_obtained * 100.0) / e.max_marks,
-                2
-            ) AS percentage
-        FROM marks m
-        JOIN students s
-            ON m.student_id = s.student_id
-        JOIN examinations e
-            ON m.exam_id = e.exam_id
-        JOIN subjects sub
-            ON e.subject_id = sub.subject_id
-        JOIN courses c
-            ON s.course_id = c.course_id
-        ORDER BY s.student_id
-    """
-
-    attendance_query = """
-        SELECT
-            s.student_id,
-            s.name AS student_name,
-            c.course_name,
-            sub.subject_name,
-            a.attendance_date,
-            a.status
-        FROM attendance a
-        JOIN students s
-            ON a.student_id = s.student_id
-        JOIN subjects sub
-            ON a.subject_id = sub.subject_id
-        JOIN courses c
-            ON s.course_id = c.course_id
-        ORDER BY s.student_id
-    """
-
     try:
-        students_df = pd.read_sql_query(
-            students_query, connection
-        )
+        students = pd.read_sql_query("""
+            SELECT
+                s.student_id,
+                s.name AS student_name,
+                s.age,
+                s.email,
+                s.course_id,
+                c.course_name
+            FROM students s
+            LEFT JOIN courses c
+                ON s.course_id = c.course_id
+        """, connection)
 
-        marks_df = pd.read_sql_query(
-            marks_query, connection
-        )
+        marks = pd.read_sql_query("""
+            SELECT
+                m.mark_id,
+                m.student_id,
+                m.exam_id,
+                m.marks_obtained,
+                e.exam_name,
+                e.max_marks,
+                sub.subject_id,
+                sub.subject_name,
+                c.course_name
+            FROM marks m
+            JOIN examinations e
+                ON m.exam_id = e.exam_id
+            JOIN subjects sub
+                ON e.subject_id = sub.subject_id
+            JOIN courses c
+                ON sub.course_id = c.course_id
+        """, connection)
 
-        attendance_df = pd.read_sql_query(
-            attendance_query, connection
-        )
+        attendance = pd.read_sql_query("""
+            SELECT
+                a.attendance_id,
+                a.student_id,
+                s.name AS student_name,
+                s.course_id,
+                c.course_name,
+                a.subject_id,
+                sub.subject_name,
+                a.attendance_date,
+                a.status
+            FROM attendance a
+            JOIN students s
+                ON a.student_id = s.student_id
+            JOIN courses c
+                ON s.course_id = c.course_id
+            JOIN subjects sub
+                ON a.subject_id = sub.subject_id
+        """, connection)
+
+        subjects = pd.read_sql_query("""
+            SELECT
+                sub.subject_id,
+                sub.subject_name,
+                sub.course_id,
+                c.course_name
+            FROM subjects sub
+            JOIN courses c
+                ON sub.course_id = c.course_id
+        """, connection)
+
+        courses = pd.read_sql_query("""
+            SELECT course_id, course_name, duration
+            FROM courses
+        """, connection)
 
     finally:
         connection.close()
 
-    return students_df, marks_df, attendance_df
+    return students, marks, attendance, subjects, courses
 
 
 # ==========================================================
-# 2. STUDENT PERFORMANCE ANALYSIS
+# 3. GRADE CALCULATION
 # ==========================================================
 
 def calculate_grade(percentage):
+
+    if pd.isna(percentage):
+        return "Not Evaluated"
 
     if percentage >= 90:
         return "A+"
@@ -119,475 +123,631 @@ def calculate_grade(percentage):
         return "F"
 
 
-def student_performance_analysis(marks_df):
+# ==========================================================
+# 4. STUDENT PERFORMANCE ANALYSIS
+# ==========================================================
 
-    if marks_df.empty:
-        print("\nNo examination marks available.")
-        return pd.DataFrame()
+def student_performance_analysis(students, marks):
 
-    performance_df = (
-        marks_df.groupby(
-            ["student_id", "student_name", "course_name"]
-        )
-        .agg(
-            total_exams=("percentage", "count"),
+    if marks.empty:
+        performance = pd.DataFrame(columns=[
+            "student_id", "total_exams", "total_marks",
+            "maximum_marks", "average_percentage",
+            "highest_percentage", "lowest_percentage"
+        ])
+    else:
+        marks = marks.copy()
+
+        marks["percentage"] = (
+            marks["marks_obtained"] / marks["max_marks"]
+        ) * 100
+
+        performance = marks.groupby("student_id").agg(
+            total_exams=("exam_id", "count"),
             total_marks=("marks_obtained", "sum"),
             maximum_marks=("max_marks", "sum"),
             average_percentage=("percentage", "mean"),
             highest_percentage=("percentage", "max"),
             lowest_percentage=("percentage", "min")
-        )
-        .reset_index()
+        ).reset_index()
+
+    # Keep every student, including those without marks.
+    result = students.merge(
+        performance,
+        on="student_id",
+        how="left"
     )
 
-    performance_df["average_percentage"] = (
-        performance_df["average_percentage"].round(2)
+    result["total_exams"] = (
+        result["total_exams"].fillna(0).astype(int)
     )
 
-    performance_df["grade"] = (
-        performance_df["average_percentage"]
-        .apply(calculate_grade)
+    numeric_columns = [
+        "total_marks", "maximum_marks",
+        "average_percentage",
+        "highest_percentage", "lowest_percentage"
+    ]
+
+    result[numeric_columns] = result[numeric_columns].fillna(0)
+
+    result["grade"] = result["average_percentage"].apply(
+        lambda x: calculate_grade(x) if x > 0 else "Not Evaluated"
     )
 
-    performance_df = performance_df.sort_values(
+    result["result_status"] = result["grade"].apply(
+        lambda x: "Pass" if x not in ["F", "Not Evaluated"] else
+        ("Fail" if x == "F" else "Not Evaluated")
+    )
+
+    result = result.sort_values(
         by="average_percentage",
         ascending=False
     )
 
-    print("\nSTUDENT PERFORMANCE ANALYSIS")
-    print("=" * 100)
-    print(performance_df.to_string(index=False))
-
-    return performance_df
+    return result
 
 
 # ==========================================================
-# 3. SUBJECT-WISE PERFORMANCE ANALYSIS
+# 5. SUBJECT PERFORMANCE ANALYSIS
 # ==========================================================
 
-def subject_performance_analysis(marks_df):
+def subject_performance_analysis(subjects, marks):
 
-    if marks_df.empty:
-        print("\nNo subject marks available.")
-        return pd.DataFrame()
+    if marks.empty:
+        result = subjects.copy()
+        result["students_appeared"] = 0
+        result["total_exams"] = 0
+        result["average_percentage"] = 0
+        result["highest_percentage"] = 0
+        result["lowest_percentage"] = 0
+        result["pass_percentage"] = 0
+        return result
 
-    subject_df = (
-        marks_df.groupby(
-            ["course_name", "subject_name"]
-        )
-        .agg(
-            students_appeared=("student_id", "nunique"),
-            total_attempts=("percentage", "count"),
-            average_percentage=("percentage", "mean"),
-            highest_percentage=("percentage", "max"),
-            lowest_percentage=("percentage", "min")
-        )
-        .reset_index()
+    marks = marks.copy()
+
+    marks["percentage"] = (
+        marks["marks_obtained"] / marks["max_marks"]
+    ) * 100
+
+    marks["passed"] = marks["percentage"] >= 50
+
+    performance = marks.groupby(
+        ["subject_id", "subject_name", "course_name"]
+    ).agg(
+        students_appeared=("student_id", "nunique"),
+        total_exams=("exam_id", "count"),
+        average_percentage=("percentage", "mean"),
+        highest_percentage=("percentage", "max"),
+        lowest_percentage=("percentage", "min"),
+        pass_percentage=("passed", "mean")
+    ).reset_index()
+
+    performance["pass_percentage"] *= 100
+
+    result = subjects.merge(
+        performance.drop(columns=["subject_name", "course_name"]),
+        on="subject_id",
+        how="left"
     )
 
-    subject_df["average_percentage"] = (
-        subject_df["average_percentage"].round(2)
-    )
+    result = result.fillna(0)
 
-    subject_df = subject_df.sort_values(
-        by="average_percentage",
+    return result.sort_values(
+        "average_percentage",
         ascending=False
     )
 
-    print("\nSUBJECT-WISE PERFORMANCE ANALYSIS")
-    print("=" * 100)
-    print(subject_df.to_string(index=False))
-
-    return subject_df
-
 
 # ==========================================================
-# 4. COURSE-WISE PERFORMANCE ANALYSIS
+# 6. COURSE PERFORMANCE ANALYSIS
 # ==========================================================
 
-def course_performance_analysis(marks_df):
+def course_performance_analysis(students, performance):
 
-    if marks_df.empty:
-        print("\nNo course performance data available.")
-        return pd.DataFrame()
+    result = performance.groupby(
+        ["course_id", "course_name"]
+    ).agg(
+        total_students=("student_id", "count"),
+        students_evaluated=("total_exams", lambda x: (x > 0).sum()),
+        average_percentage=("average_percentage", "mean"),
+        highest_percentage=("highest_percentage", "max")
+    ).reset_index()
 
-    course_df = (
-        marks_df.groupby("course_name")
-        .agg(
-            students_appeared=("student_id", "nunique"),
-            total_exams=("percentage", "count"),
-            average_percentage=("percentage", "mean"),
-            highest_percentage=("percentage", "max")
-        )
-        .reset_index()
-    )
-
-    course_df["average_percentage"] = (
-        course_df["average_percentage"].round(2)
-    )
-
-    course_df = course_df.sort_values(
-        by="average_percentage",
+    return result.sort_values(
+        "average_percentage",
         ascending=False
     )
 
-    print("\nCOURSE-WISE PERFORMANCE ANALYSIS")
-    print("=" * 100)
-    print(course_df.to_string(index=False))
-
-    return course_df
-
 
 # ==========================================================
-# 5. STUDENT ATTENDANCE ANALYSIS
+# 7. GRADE DISTRIBUTION
 # ==========================================================
 
-def student_attendance_analysis(attendance_df):
+def grade_distribution_analysis(performance):
 
-    if attendance_df.empty:
-        print("\nNo attendance records available.")
-        return pd.DataFrame()
+    evaluated = performance[
+        performance["grade"] != "Not Evaluated"
+    ]
 
-    attendance_summary = (
-        attendance_df.groupby(
-            ["student_id", "student_name", "course_name"]
-        )
-        .agg(
-            total_classes=("status", "count"),
-            present_classes=(
-                "status",
-                lambda x: (x == "Present").sum()
-            ),
-            absent_classes=(
-                "status",
-                lambda x: (x == "Absent").sum()
-            )
-        )
+    grade_order = ["A+", "A", "B", "C", "D", "F"]
+
+    distribution = (
+        evaluated["grade"]
+        .value_counts()
+        .reindex(grade_order, fill_value=0)
         .reset_index()
     )
 
-    attendance_summary["attendance_percentage"] = (
-        attendance_summary["present_classes"]
-        / attendance_summary["total_classes"]
-        * 100
-    ).round(2)
+    distribution.columns = ["grade", "student_count"]
 
-    attendance_summary["attendance_status"] = (
-        attendance_summary["attendance_percentage"]
-        .apply(
-            lambda x: "Low Attendance" if x < 75 else "Regular"
+    return distribution
+
+
+# ==========================================================
+# 8. STUDENT ATTENDANCE ANALYSIS
+# ==========================================================
+
+def student_attendance_analysis(students, attendance):
+
+    if attendance.empty:
+        summary = pd.DataFrame(columns=[
+            "student_id", "total_classes",
+            "present_classes", "absent_classes",
+            "attendance_percentage"
+        ])
+    else:
+        attendance = attendance.copy()
+
+        attendance["is_present"] = (
+            attendance["status"].str.lower() == "present"
         )
+
+        summary = attendance.groupby("student_id").agg(
+            total_classes=("attendance_id", "count"),
+            present_classes=("is_present", "sum")
+        ).reset_index()
+
+        summary["absent_classes"] = (
+            summary["total_classes"] - summary["present_classes"]
+        )
+
+        summary["attendance_percentage"] = (
+            summary["present_classes"] /
+            summary["total_classes"]
+        ) * 100
+
+    result = students.merge(
+        summary,
+        on="student_id",
+        how="left"
     )
 
-    print("\nSTUDENT ATTENDANCE ANALYSIS")
-    print("=" * 100)
-    print(attendance_summary.to_string(index=False))
+    attendance_columns = [
+        "total_classes", "present_classes",
+        "absent_classes", "attendance_percentage"
+    ]
 
-    return attendance_summary
-
-
-# ==========================================================
-# 6. COURSE-WISE ATTENDANCE ANALYSIS
-# ==========================================================
-
-def course_attendance_analysis(attendance_df):
-
-    if attendance_df.empty:
-        print("\nNo course attendance data available.")
-        return pd.DataFrame()
-
-    course_attendance = (
-        attendance_df.groupby("course_name")
-        .agg(
-            total_records=("status", "count"),
-            present_count=(
-                "status",
-                lambda x: (x == "Present").sum()
-            ),
-            absent_count=(
-                "status",
-                lambda x: (x == "Absent").sum()
-            )
-        )
-        .reset_index()
+    result[attendance_columns] = (
+        result[attendance_columns].fillna(0)
     )
 
-    course_attendance["attendance_percentage"] = (
-        course_attendance["present_count"]
-        / course_attendance["total_records"]
-        * 100
-    ).round(2)
+    result["total_classes"] = result["total_classes"].astype(int)
+    result["present_classes"] = result["present_classes"].astype(int)
+    result["absent_classes"] = result["absent_classes"].astype(int)
 
-    print("\nCOURSE-WISE ATTENDANCE ANALYSIS")
-    print("=" * 100)
-    print(course_attendance.to_string(index=False))
+    result["attendance_status"] = result.apply(
+        lambda row:
+        "No Records" if row["total_classes"] == 0
+        else "Low Attendance" if row["attendance_percentage"] < 75
+        else "Regular",
+        axis=1
+    )
 
-    return course_attendance
+    return result.sort_values(
+        "attendance_percentage",
+        ascending=True
+    )
 
 
 # ==========================================================
-# 7. TOP 10 STUDENT PERFORMERS
+# 9. COURSE ATTENDANCE ANALYSIS
 # ==========================================================
 
-def top_performers_analysis(performance_df):
+def course_attendance_analysis(courses, attendance):
 
-    if performance_df.empty:
-        print("\nNo performance data available.")
-        return pd.DataFrame()
+    if attendance.empty:
+        return pd.DataFrame(columns=[
+            "course_name", "total_classes",
+            "present_classes", "absent_classes",
+            "attendance_percentage"
+        ])
 
-    top_students = performance_df.nlargest(
+    attendance = attendance.copy()
+
+    attendance["is_present"] = (
+        attendance["status"].str.lower() == "present"
+    )
+
+    result = attendance.groupby("course_name").agg(
+        total_classes=("attendance_id", "count"),
+        present_classes=("is_present", "sum")
+    ).reset_index()
+
+    result["absent_classes"] = (
+        result["total_classes"] - result["present_classes"]
+    )
+
+    result["attendance_percentage"] = (
+        result["present_classes"] /
+        result["total_classes"]
+    ) * 100
+
+    return result.sort_values("attendance_percentage")
+
+
+# ==========================================================
+# 10. TOP PERFORMERS
+# ==========================================================
+
+def top_performers_analysis(performance):
+
+    evaluated = performance[
+        performance["total_exams"] > 0
+    ]
+
+    return evaluated.nlargest(
         10, "average_percentage"
     )
 
-    print("\nTOP 10 STUDENT PERFORMERS")
-    print("=" * 100)
-    print(top_students.to_string(index=False))
-
-    return top_students
-
 
 # ==========================================================
-# 8. EXPORT ANALYTICS TO CSV
+# 11. EXPORT REPORTS
 # ==========================================================
 
 def export_reports(reports):
 
-    for filename, dataframe in reports.items():
+    for report_name, dataframe in reports.items():
 
-        if dataframe is not None and not dataframe.empty:
+        file_path = EXPORT_DIR / f"{report_name}.csv"
 
-            file_path = EXPORT_DIR / filename
+        dataframe.to_csv(
+            file_path,
+            index=False
+        )
 
-            dataframe.to_csv(
-                file_path,
-                index=False
+        print(f"Exported: {file_path.name}")
+
+
+# ==========================================================
+# 12. CHART GENERATION
+# ==========================================================
+
+def save_chart(filename):
+
+    plt.tight_layout()
+
+    plt.savefig(
+        EXPORT_DIR / filename,
+        dpi=150,
+        bbox_inches="tight"
+    )
+
+    plt.close()
+
+    print(f"Chart generated: {filename}")
+
+
+def generate_charts(performance, subject_data,
+                    course_data, attendance_data,
+                    grade_data):
+
+    # Student performance
+    evaluated = performance[
+        performance["total_exams"] > 0
+    ]
+
+    if not evaluated.empty:
+
+        plt.figure(figsize=(10, 5))
+
+        plt.bar(
+            evaluated["student_name"],
+            evaluated["average_percentage"]
+        )
+
+        plt.title("Student Performance")
+        plt.xlabel("Student")
+        plt.ylabel("Average Percentage")
+        plt.ylim(0, 100)
+        plt.xticks(rotation=30)
+
+        save_chart("student_performance.png")
+
+    # Subject performance
+    if not subject_data.empty:
+
+        plt.figure(figsize=(10, 5))
+
+        plt.bar(
+            subject_data["subject_name"],
+            subject_data["average_percentage"]
+        )
+
+        plt.title("Subject Performance")
+        plt.xlabel("Subject")
+        plt.ylabel("Average Percentage")
+        plt.ylim(0, 100)
+        plt.xticks(rotation=30)
+
+        save_chart("subject_performance.png")
+
+    # Course performance
+    if not course_data.empty:
+
+        plt.figure(figsize=(9, 5))
+
+        plt.bar(
+            course_data["course_name"],
+            course_data["average_percentage"]
+        )
+
+        plt.title("Course Performance")
+        plt.xlabel("Course")
+        plt.ylabel("Average Percentage")
+        plt.ylim(0, 100)
+        plt.xticks(rotation=30)
+
+        save_chart("course_performance.png")
+
+    # Attendance comparison
+    recorded_attendance = attendance_data[
+        attendance_data["total_classes"] > 0
+    ]
+
+    if not recorded_attendance.empty:
+
+        plt.figure(figsize=(10, 5))
+
+        plt.bar(
+            recorded_attendance["student_name"],
+            recorded_attendance["attendance_percentage"]
+        )
+
+        plt.axhline(
+            y=75,
+            linestyle="--",
+            label="75% Attendance Threshold"
+        )
+
+        plt.title("Student Attendance")
+        plt.xlabel("Student")
+        plt.ylabel("Attendance Percentage")
+        plt.ylim(0, 100)
+        plt.legend()
+        plt.xticks(rotation=30)
+
+        save_chart("student_attendance.png")
+
+    # Grade distribution
+    if not grade_data.empty:
+
+        plt.figure(figsize=(8, 5))
+
+        plt.bar(
+            grade_data["grade"],
+            grade_data["student_count"]
+        )
+
+        plt.title("Grade Distribution")
+        plt.xlabel("Grade")
+        plt.ylabel("Number of Students")
+
+        save_chart("grade_distribution.png")
+
+
+# ==========================================================
+# 13. AUTOMATED INSIGHTS
+# ==========================================================
+
+def generate_insights(students, performance,
+                      subject_data, course_data,
+                      attendance_data):
+
+    evaluated = performance[
+        performance["total_exams"] > 0
+    ]
+
+    low_attendance = attendance_data[
+        attendance_data["attendance_status"] == "Low Attendance"
+    ]
+
+    not_evaluated = performance[
+        performance["grade"] == "Not Evaluated"
+    ]
+
+    print("\n" + "=" * 55)
+    print("              ANALYTICS INSIGHTS")
+    print("=" * 55)
+
+    print(f"\nTotal Students: {len(students)}")
+    print(f"Students Evaluated: {len(evaluated)}")
+    print(f"Students Without Marks: {len(not_evaluated)}")
+
+    if not evaluated.empty:
+
+        topper = evaluated.iloc[0]
+
+        print(
+            f"\nTop Performer: {topper['student_name']}"
+            f" ({topper['average_percentage']:.2f}%)"
+        )
+
+        print(
+            f"Class Average: "
+            f"{evaluated['average_percentage'].mean():.2f}%"
+        )
+
+        pass_count = (
+            evaluated["result_status"] == "Pass"
+        ).sum()
+
+        pass_percentage = (
+            pass_count / len(evaluated)
+        ) * 100
+
+        print(f"Pass Percentage: {pass_percentage:.2f}%")
+
+    if not subject_data.empty:
+
+        subjects_with_marks = subject_data[
+            subject_data["students_appeared"] > 0
+        ]
+
+        if not subjects_with_marks.empty:
+
+            best_subject = subjects_with_marks.iloc[0]
+
+            print(
+                f"\nBest Performing Subject: "
+                f"{best_subject['subject_name']} "
+                f"({best_subject['average_percentage']:.2f}%)"
             )
 
-            print(f"Exported: {file_path}")
+    if not course_data.empty:
+
+        courses_with_marks = course_data[
+            course_data["students_evaluated"] > 0
+        ]
+
+        if not courses_with_marks.empty:
+
+            best_course = courses_with_marks.sort_values(
+                "average_percentage",
+                ascending=False
+            ).iloc[0]
+
+            print(
+                f"Best Performing Course: "
+                f"{best_course['course_name']} "
+                f"({best_course['average_percentage']:.2f}%)"
+            )
+
+    print(
+        f"\nStudents with Low Attendance (<75%): "
+        f"{len(low_attendance)}"
+    )
+
+    if not low_attendance.empty:
+
+        print(
+            low_attendance[
+                ["student_name", "attendance_percentage"]
+            ].to_string(index=False)
+        )
+
+    print("=" * 55)
 
 
 # ==========================================================
-# 9. VISUALIZATION - STUDENT PERFORMANCE
-# ==========================================================
-
-def plot_student_performance(performance_df):
-
-    if performance_df.empty:
-        return
-
-    top_students = performance_df.nlargest(
-        10, "average_percentage"
-    )
-
-    plt.figure(figsize=(12, 6))
-
-    plt.bar(
-        top_students["student_name"],
-        top_students["average_percentage"]
-    )
-
-    plt.title("Top 10 Student Performance")
-    plt.xlabel("Student Name")
-    plt.ylabel("Average Percentage")
-    plt.ylim(0, 100)
-
-    plt.xticks(rotation=45, ha="right")
-    plt.tight_layout()
-
-    plt.savefig(
-        EXPORT_DIR / "student_performance.png"
-    )
-
-    plt.show()
-    plt.close()
-
-
-# ==========================================================
-# 10. VISUALIZATION - SUBJECT PERFORMANCE
-# ==========================================================
-
-def plot_subject_performance(subject_df):
-
-    if subject_df.empty:
-        return
-
-    plt.figure(figsize=(10, 6))
-
-    plt.bar(
-        subject_df["subject_name"],
-        subject_df["average_percentage"]
-    )
-
-    plt.title("Subject-Wise Average Performance")
-    plt.xlabel("Subject")
-    plt.ylabel("Average Percentage")
-    plt.ylim(0, 100)
-
-    plt.xticks(rotation=45, ha="right")
-    plt.tight_layout()
-
-    plt.savefig(
-        EXPORT_DIR / "subject_performance.png"
-    )
-
-    plt.show()
-    plt.close()
-
-
-# ==========================================================
-# 11. VISUALIZATION - COURSE PERFORMANCE
-# ==========================================================
-
-def plot_course_performance(course_df):
-
-    if course_df.empty:
-        return
-
-    plt.figure(figsize=(10, 6))
-
-    plt.bar(
-        course_df["course_name"],
-        course_df["average_percentage"]
-    )
-
-    plt.title("Course-Wise Average Performance")
-    plt.xlabel("Course")
-    plt.ylabel("Average Percentage")
-    plt.ylim(0, 100)
-
-    plt.xticks(rotation=30, ha="right")
-    plt.tight_layout()
-
-    plt.savefig(
-        EXPORT_DIR / "course_performance.png"
-    )
-
-    plt.show()
-    plt.close()
-
-
-# ==========================================================
-# 12. VISUALIZATION - ATTENDANCE
-# ==========================================================
-
-def plot_course_attendance(course_attendance):
-
-    if course_attendance.empty:
-        return
-
-    plt.figure(figsize=(10, 6))
-
-    plt.bar(
-        course_attendance["course_name"],
-        course_attendance["attendance_percentage"]
-    )
-
-    plt.axhline(
-        y=75,
-        linestyle="--",
-        label="75% Attendance Reference"
-    )
-
-    plt.title("Course-Wise Attendance Percentage")
-    plt.xlabel("Course")
-    plt.ylabel("Attendance Percentage")
-    plt.ylim(0, 100)
-
-    plt.xticks(rotation=30, ha="right")
-    plt.legend()
-    plt.tight_layout()
-
-    plt.savefig(
-        EXPORT_DIR / "course_attendance.png"
-    )
-
-    plt.show()
-    plt.close()
-
-
-# ==========================================================
-# 13. MAIN ANALYTICS PROGRAM
+# 14. MAIN EXECUTION
 # ==========================================================
 
 def main():
 
-    print("\n")
-    print("=" * 65)
-    print("       COLLEGE MANAGEMENT SYSTEM")
-    print("       STUDENT PERFORMANCE ANALYTICS")
-    print("=" * 65)
+    print("\nLoading College Management System data...")
 
-    print("\nLoading data from SQLite database...")
+    students, marks, attendance, subjects, courses = load_data()
 
-    students_df, marks_df, attendance_df = (
-        load_student_data()
+    print("\nData loaded successfully.")
+
+    print(f"Total Students: {len(students)}")
+    print(f"Total Marks Records: {len(marks)}")
+    print(f"Total Attendance Records: {len(attendance)}")
+
+    # Run analyses
+    student_data = student_performance_analysis(
+        students, marks
     )
 
-    print("\nDATA LOADING SUMMARY")
-    print("-" * 50)
-
-    print("Total Students:", len(students_df))
-    print("Total Marks Records:", len(marks_df))
-    print("Total Attendance Records:", len(attendance_df))
-
-    # Student performance
-    performance_df = student_performance_analysis(
-        marks_df
+    subject_data = subject_performance_analysis(
+        subjects, marks
     )
 
-    # Subject performance
-    subject_df = subject_performance_analysis(
-        marks_df
+    course_data = course_performance_analysis(
+        students, student_data
     )
 
-    # Course performance
-    course_df = course_performance_analysis(
-        marks_df
+    grade_data = grade_distribution_analysis(
+        student_data
     )
 
-    # Student attendance
-    student_attendance_df = student_attendance_analysis(
-        attendance_df
+    attendance_data = student_attendance_analysis(
+        students, attendance
     )
 
-    # Course attendance
-    course_attendance_df = course_attendance_analysis(
-        attendance_df
+    course_attendance_data = course_attendance_analysis(
+        courses, attendance
     )
 
-    # Top performers
-    top_students_df = top_performers_analysis(
-        performance_df
+    top_performers = top_performers_analysis(
+        student_data
     )
 
-    # Export CSV reports
+    # Display results
+    print("\nSTUDENT PERFORMANCE")
+    print(student_data.to_string(index=False))
+
+    print("\nSUBJECT PERFORMANCE")
+    print(subject_data.to_string(index=False))
+
+    print("\nCOURSE PERFORMANCE")
+    print(course_data.to_string(index=False))
+
+    print("\nGRADE DISTRIBUTION")
+    print(grade_data.to_string(index=False))
+
+    print("\nSTUDENT ATTENDANCE")
+    print(attendance_data.to_string(index=False))
+
+    print("\nCOURSE ATTENDANCE")
+    print(course_attendance_data.to_string(index=False))
+
+    print("\nTOP 10 PERFORMERS")
+    print(top_performers.to_string(index=False))
+
+    # Export CSV files
     reports = {
-        "student_performance.csv": performance_df,
-        "subject_performance.csv": subject_df,
-        "course_performance.csv": course_df,
-        "student_attendance.csv": student_attendance_df,
-        "course_attendance.csv": course_attendance_df,
-        "top_performers.csv": top_students_df
+        "student_performance": student_data,
+        "subject_performance": subject_data,
+        "course_performance": course_data,
+        "grade_distribution": grade_data,
+        "student_attendance": attendance_data,
+        "course_attendance": course_attendance_data,
+        "top_performers": top_performers
     }
-
-    print("\nEXPORTING REPORTS")
-    print("-" * 50)
 
     export_reports(reports)
 
     # Generate charts
-    print("\nGENERATING CHARTS")
-    print("-" * 50)
+    generate_charts(
+        student_data,
+        subject_data,
+        course_data,
+        attendance_data,
+        grade_data
+    )
 
-    plot_student_performance(performance_df)
-    plot_subject_performance(subject_df)
-    plot_course_performance(course_df)
-    plot_course_attendance(course_attendance_df)
+    # Generate insights
+    generate_insights(
+        students,
+        student_data,
+        subject_data,
+        course_data,
+        attendance_data
+    )
 
-    print("\n" + "=" * 65)
-    print("ANALYTICS COMPLETED SUCCESSFULLY")
-    print("CSV reports and charts are saved in the exports folder.")
-    print("=" * 65)
+    print("\nAnalytics completed successfully.")
+    print(f"Reports saved in: {EXPORT_DIR}")
 
 
 if __name__ == "__main__":
