@@ -1,128 +1,98 @@
+
 # College Management & Student Performance Analytics System
 
-
+A Python-based application for managing college academic records and analysing student performance.
 
 ## Project Overview
 
-A Python-based application designed to manage college student records, attendance, examination marks, and academic performance.
+The College Management System helps manage student information, courses, subjects, attendance, examinations and marks through a menu-driven Python application.
 
+It also provides analytical reports to understand student performance, attendance and academic results.
 
+## Features
 
-The system aims to simplify academic record management and provide useful insights into student performance.
+- Student management: add, view and search student records
+- Course management: manage college courses
+- Subject management: manage subjects
+- Attendance management: record and analyse student attendance
+- Examination and marks management: record marks and calculate grades
+- Student performance analytics using Pandas
+- Data visualisation using Matplotlib
+- Reusable utility functions for input validation and display
+- Automated tests using Python's unittest framework
+- CSV report generation
 
-
-
-## Objectives
-
-- Manage student information.
-
-- Manage courses and subjects.
-
-- Track student attendance.
-
-- Record examination marks.
-
-- Calculate grades and academic performance.
-
-- Generate analytical reports.
-
-
-
-## Technologies
+## Technologies Used
 
 - Python
-
 - SQLite
-
 - SQL
-
 - Pandas
-
 - Matplotlib
-
 - Git
-
 - GitHub
-
-
 
 ## Project Structure
 
 ```text
-
-College\_Management\_System/
-
-├── database/
-
-├── modules/
-
-├── reports/
-
-├── utils/
-
-├── tests/
-
-├── exports/
-
-├── main.py
-
-├── README.md
-
+College_Management_System/
+│
+├── database/       # Database connection and schema
+├── modules/        # Application modules
+├── utils/          # Reusable utility functions
+├── tests/          # Automated tests
+├── reports/        # Analytics and report generation
+├── exports/        # Generated reports and charts
+│
+├── main.py         # Application entry point
 ├── requirements.txt
-
+├── README.md
 └── .gitignore
-
 ```
 
+## Installation and Setup
 
+### 1. Clone the repository
 
-## Development Status
+```bash
+git clone https://github.com/lucifer060399/College_Management_System.git
+```
 
-Project setup in progress.
+### 2. Open the project folder
 
+```bash
+cd College_Management_System
+```
 
+### 3. Install dependencies
 
-## Future Enhancements
+```bash
+python -m pip install -r requirements.txt
+```
 
-- Student performance dashboards.
+## Running the Application
 
-- Automated report generation.
+Run the following command from the project root:
 
-- Data export functionality.
+```bash
+python main.py
+```
 
-- Application GUI.
+The application displays a menu through which users can access student, course, subject, attendance and examination management.
 
+## Running Automated Tests
 
-
-## Author
-
-Python Development Project
-
-
-## Utilities, Tests, and Reports
-
-### Utility functions
-
-The `utils/` package contains reusable validation and display helpers:
-
-- `input_validation.py`: checks names, email addresses, ages, dates, and attendance status.
-- `helpers.py`: formats percentages and console section headings.
-
-These helpers are available for reuse by application modules. They are kept separate so existing menu operations are not changed unexpectedly.
-
-### Run automated tests
-
-From the project root, run:
+Run the tests from the project root:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The tests use a temporary SQLite database. They do not modify the project's `college_management.db` file.
+The tests use a temporary SQLite database and do not modify the project's main database.
 
-### Generate reports
+## Generating Reports
 
-Run each report from the project root:
+Run the report modules from the project root:
 
 ```bash
 python -m reports.student_performance_analysis
@@ -131,13 +101,21 @@ python -m reports.examination_report
 python -m reports.college_summary
 ```
 
-The reports use the existing SQLite database and save CSV outputs in `exports/`.
+Generated report files are saved in the `exports/` folder.
 
-### Report modules
+## Development Status
 
-- `student_performance_analysis.py`: student, subject, course, attendance and grade analytics with charts.
-- `attendance_report.py`: student-wise and course-wise attendance summaries.
-- `examination_report.py`: examination details, percentages, grades and student result summaries.
-- `college_summary.py`: overall record counts and course-wise enrollment/subject counts.
+Core application functionality, database integration, utility functions, automated tests and analytical report modules have been implemented.
 
-Generated CSV and PNG files are local outputs and are excluded from Git tracking by `.gitignore`.
+The project can be extended with additional features and improvements.
+
+## Future Enhancements
+
+- Graphical user interface (GUI)
+- User authentication and role-based access
+- Additional analytical dashboards
+- Database backup and recovery features
+
+## Author
+
+Python Development Project
